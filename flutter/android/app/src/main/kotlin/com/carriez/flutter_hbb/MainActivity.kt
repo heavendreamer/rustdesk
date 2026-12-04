@@ -15,11 +15,15 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.ClipboardManager
+import android.graphics.Bitmap
 import android.os.Bundle
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
+import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.PointerIcon
 import android.view.WindowManager
 import android.media.MediaCodecInfo
 import android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
@@ -78,6 +82,39 @@ class MainActivity : FlutterActivity() {
 
     private var isAudioStart = false
     private val audioRecordHandle = AudioRecordHandle(this, { false }, { isAudioStart })
+    private var hideAndroidPointer = false
+    private val invisiblePointerIcon: PointerIcon? by lazy {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            val emptyBitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+            PointerIcon.create(emptyBitmap, 0f, 0f)
+        } else {
+            null
+        }
+    }
+
+    private fun applyAndroidPointerVisibility() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
+        val icon = if (hideAndroidPointer) invisiblePointerIcon else null
+        findViewById<FlutterView>(FlutterActivity.FLUTTER_VIEW_ID)?.let { view ->
+            if (view.pointerIcon !== icon) {
+                view.pointerIcon = icon
+            }
+        }
+        window?.decorView?.let { decor ->
+            if (decor.pointerIcon !== icon) {
+                decor.pointerIcon = icon
+            }
+        }
+    }
+
+    override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
+        if (hideAndroidPointer &&
+            (ev.isFromSource(InputDevice.SOURCE_MOUSE) ||
+                ev.isFromSource(InputDevice.SOURCE_TOUCHPAD))) {
+            applyAndroidPointerVisibility()
+        }
+        return super.dispatchGenericMotionEvent(ev)
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -387,6 +424,13 @@ class MainActivity : FlutterActivity() {
                     }
                     result.success(true)
 
+                }
+                "set_hide_android_pointer" -> {
+                    hideAndroidPointer = call.arguments as? Boolean ?: false
+                    runOnUiThread {
+                        applyAndroidPointerVisibility()
+                    }
+                    result.success(true)
                 }
                 "try_sync_clipboard" -> {
                     rdClipboardManager?.syncClipboard(true)

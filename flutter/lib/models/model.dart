@@ -3813,6 +3813,14 @@ class CursorModel with ChangeNotifier {
 
   /// Update the cursor position.
   updateCursorPosition(Map<String, dynamic> evt, String id) async {
+    // On Android with an external mouse (or when remote cursor display is off),
+    // keep cursor position driven purely by local mouse movement so network lag
+    // never pulls the simulated cursor backward.
+    if (isAndroid &&
+        (parent.target?.inputModel.isPhysicalMouse.value == true ||
+            !showsRemoteCursor)) {
+      return;
+    }
     if (!isConnIn2Secs()) {
       gotMouseControl = false;
       _lastPeerMouse = DateTime.now();

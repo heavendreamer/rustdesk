@@ -138,6 +138,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     WakelockManager.enable(_uniqueKey);
     _physicalFocusNode.requestFocus();
     HardwareKeyboard.instance.addHandler(_handleLocalKeyEvent);
+    if (isAndroid) {
+      gFFI.invokeMethod("set_hide_android_pointer", true);
+    }
     gFFI.inputModel.listenToMouse(true);
     gFFI.qualityMonitorModel.checkShowQualityMonitor(sessionId);
     keyboardSubscription =
@@ -153,6 +156,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       }
       _disableAndroidSoftKeyboard(
           isKeyboardVisible: keyboardVisibilityController.isVisible);
+      if (isAndroid) {
+        gFFI.invokeMethod("set_hide_android_pointer", true);
+      }
       // Seed shortcut action callbacks once the session is ready, so that
       // global keyboard shortcuts work even if the user never opens the
       // toolbar menu. The returned list is intentionally discarded — the
@@ -202,6 +208,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     gFFI.inputModel.listenToMouse(false);
     gFFI.imageModel.disposeImage();
     gFFI.cursorModel.disposeImages();
+    if (isAndroid) {
+      await gFFI.invokeMethod("set_hide_android_pointer", false);
+    }
     await gFFI.invokeMethod("enable_soft_keyboard", true);
     _mobileFocusNode.dispose();
     _physicalFocusNode.dispose();
@@ -703,7 +712,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   bool get showCursorPaint =>
       !gFFI.ffiModel.isPeerAndroid &&
-      !gFFI.canvasModel.cursorEmbedded &&
+      (!gFFI.canvasModel.cursorEmbedded || isAndroid) &&
       !gFFI.inputModel.relativeMouseMode.value;
 
   Widget getBodyForMobile() {
@@ -1042,10 +1051,14 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
   Widget build(BuildContext context) {
     final keyboard = HardwareKeyboard.instance;
     // Keep touch selections visible without physical modifiers opening the bar.
+    final isRemappedMetaPressed = isAndroid &&
+        keyboard.physicalKeysPressed.contains(PhysicalKeyboardKey.controlRight);
     final hasTouchModifier = (inputModel.ctrl && !keyboard.isControlPressed) ||
         (inputModel.alt && !keyboard.isAltPressed) ||
         (inputModel.shift && !keyboard.isShiftPressed) ||
-        (inputModel.command && !keyboard.isMetaPressed);
+        (inputModel.command &&
+            !keyboard.isMetaPressed &&
+            !isRemappedMetaPressed);
     if (!_pin && !hasTouchModifier && !widget.requestShow) {
       gFFI.cursorModel
           .keyHelpToolsVisibilityChanged(null, widget.keyboardIsVisible);
@@ -1237,6 +1250,24 @@ class CursorPaint extends StatelessWidget {
     final c = Provider.of<CanvasModel>(context);
     final ffiModel = Provider.of<FfiModel>(context);
     final s = c.scale;
+    final adjust = c.getAdjustY();
+
+    // On Android, render a single crisp local simulated arrow cursor driven by
+    // local pointer coordinates so it never lags behind the video stream or
+    // stacks with the remote/OS cursors.
+    if (isAndroid &&
+        (gFFI.inputModel.isPhysicalMouse.value ||
+            !ShowRemoteCursorState.find(id).value)) {
+      if (m.x < -5000 || m.y < -5000) {
+        return Offstage();
+      }
+      final screenX = m.x * s + c.x;
+      final screenY = m.y * s + c.y + adjust;
+      return CustomPaint(
+        painter: _SimulatedCursorPainter(x: screenX, y: screenY),
+      );
+    }
+
     double hotx = m.hotx;
     double hoty = m.hoty;
     var image = m.image;
@@ -1267,7 +1298,6 @@ class CursorPaint extends StatelessWidget {
       factor = s / mins;
     }
     final s2 = s < mins ? mins : s;
-    final adjust = c.getAdjustY();
     return CustomPaint(
       painter: ImagePainter(
           image: image,
@@ -1275,6 +1305,48 @@ class CursorPaint extends StatelessWidget {
           y: (m.y - hoty) * factor + (c.y + adjust) / s2,
           scale: s2),
     );
+  }
+}
+
+class _SimulatedCursorPainter extends CustomPainter {
+  final double x;
+  final double y;
+
+  _SimulatedCursorPainter({required this.x, required this.y});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.translate(x, y);
+    final path = Path()
+      ..moveTo(0, 0)
+      ..lineTo(0, 20)
+      ..lineTo(5.2, 15.6)
+      ..lineTo(9.0, 23.2)
+      ..lineTo(12.2, 21.6)
+      ..lineTo(8.4, 14.0)
+      ..lineTo(14.5, 14.0)
+      ..close();
+
+    final fillPaint = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.fill
+      ..isAntiAlias = true;
+    final strokePaint = Paint()
+      ..color = Colors.black
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.6
+      ..strokeJoin = StrokeJoin.round
+      ..isAntiAlias = true;
+
+    canvas.drawPath(path, fillPaint);
+    canvas.drawPath(path, strokePaint);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _SimulatedCursorPainter oldDelegate) {
+    return oldDelegate.x != x || oldDelegate.y != y;
   }
 }
 

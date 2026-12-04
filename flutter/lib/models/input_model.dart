@@ -843,7 +843,48 @@ class InputModel {
     return KeyEventResult.handled;
   }
 
+  /// Built-in Android physical keyboard remapping:
+  /// Right Alt -> Escape, Right Ctrl -> Left Win (Meta).
+  KeyEvent _remapAndroidCustomKeys(KeyEvent e) {
+    if (!isAndroid) return e;
+    PhysicalKeyboardKey? mappedPhysical;
+    LogicalKeyboardKey? mappedLogical;
+    if (e.physicalKey == PhysicalKeyboardKey.altRight ||
+        e.logicalKey == LogicalKeyboardKey.altRight ||
+        e.logicalKey == LogicalKeyboardKey.altGraph) {
+      mappedPhysical = PhysicalKeyboardKey.escape;
+      mappedLogical = LogicalKeyboardKey.escape;
+    } else if (e.physicalKey == PhysicalKeyboardKey.controlRight ||
+        e.logicalKey == LogicalKeyboardKey.controlRight) {
+      mappedPhysical = PhysicalKeyboardKey.metaLeft;
+      mappedLogical = LogicalKeyboardKey.metaLeft;
+    } else {
+      return e;
+    }
+    if (e is KeyDownEvent) {
+      return KeyDownEvent(
+        physicalKey: mappedPhysical,
+        logicalKey: mappedLogical,
+        timeStamp: e.timeStamp,
+      );
+    } else if (e is KeyRepeatEvent) {
+      return KeyRepeatEvent(
+        physicalKey: mappedPhysical,
+        logicalKey: mappedLogical,
+        timeStamp: e.timeStamp,
+      );
+    } else if (e is KeyUpEvent) {
+      return KeyUpEvent(
+        physicalKey: mappedPhysical,
+        logicalKey: mappedLogical,
+        timeStamp: e.timeStamp,
+      );
+    }
+    return e;
+  }
+
   KeyEventResult handleKeyEvent(KeyEvent e) {
+    e = _remapAndroidCustomKeys(e);
     if (_localFlutterShortcuts.tryDispatch(e)) return KeyEventResult.handled;
     if (isViewOnly) {
       if (isWeb && !isInputSourceFlutter) return KeyEventResult.ignored;
