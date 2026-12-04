@@ -103,6 +103,77 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   final FocusNode _mobileFocusNode = FocusNode();
   final FocusNode _physicalFocusNode = FocusNode();
   var _showEdit = false; // use soft keyboard
+  static const MethodChannel _pointerCaptureChannel =
+      MethodChannel('custom_pointer_capture');
+
+  Future<void> _setAndroidPointerCapture(bool enable) async {
+    if (!isAndroid) return;
+    try {
+      await _pointerCaptureChannel.invokeMethod('set_pointer_capture', enable);
+    } catch (_) {}
+  }
+
+  Future<dynamic> _handleCapturedPointerCall(MethodCall call) async {
+    if (call.method != 'captured_pointer' || !mounted) return null;
+    if (inputModel.isViewOnly || inputModel.isViewCamera) return null;
+    final args = call.arguments as Map?;
+    if (args == null) return null;
+
+    final dx = (args['dx'] as num?)?.toDouble() ?? 0.0;
+    final dy = (args['dy'] as num?)?.toDouble() ?? 0.0;
+    final pressed = (args['pressed'] as num?)?.toInt() ?? 0;
+    final released = (args['released'] as num?)?.toInt() ?? 0;
+    final vScroll = (args['vScroll'] as num?)?.toDouble() ?? 0.0;
+    final hScroll = (args['hScroll'] as num?)?.toDouble() ?? 0.0;
+
+    if (!inputModel.isPhysicalMouse.value) {
+      inputModel.isPhysicalMouse.value = true;
+    }
+
+    if (dx != 0.0 || dy != 0.0) {
+      final rect = gFFI.ffiModel.rect;
+      if (rect != null && rect.width > 0 && rect.height > 0) {
+        final dpr = MediaQuery.of(context).devicePixelRatio;
+        final scale = gFFI.canvasModel.scale > 0 ? gFFI.canvasModel.scale : 1.0;
+        final speedFactor = 1.4 / ((dpr > 0 ? dpr : 1.0) * scale);
+        var cur = gFFI.cursorModel.offset;
+        if (cur.dx < rect.left - 100 || cur.dy < rect.top - 100) {
+          cur = rect.center;
+        }
+        final newX = (cur.dx + dx * speedFactor)
+            .clamp(rect.left, rect.right - 1.0)
+            .toDouble();
+        final newY = (cur.dy + dy * speedFactor)
+            .clamp(rect.top, rect.bottom - 1.0)
+            .toDouble();
+        gFFI.cursorModel.setCapturedPosition(newX, newY);
+        unawaited(inputModel.moveMouse(newX, newY));
+      }
+    }
+
+    if (pressed != 0) {
+      if ((pressed & 1) != 0) unawaited(inputModel.sendMouse('down', MouseButtons.left));
+      if ((pressed & 2) != 0) unawaited(inputModel.sendMouse('down', MouseButtons.right));
+      if ((pressed & 4) != 0) unawaited(inputModel.sendMouse('down', MouseButtons.wheel));
+      if ((pressed & 8) != 0) unawaited(inputModel.sendMouse('down', MouseButtons.back));
+      if ((pressed & 16) != 0) unawaited(inputModel.sendMouse('down', MouseButtons.forward));
+    }
+    if (released != 0) {
+      if ((released & 1) != 0) unawaited(inputModel.sendMouse('up', MouseButtons.left));
+      if ((released & 2) != 0) unawaited(inputModel.sendMouse('up', MouseButtons.right));
+      if ((released & 4) != 0) unawaited(inputModel.sendMouse('up', MouseButtons.wheel));
+      if ((released & 8) != 0) unawaited(inputModel.sendMouse('up', MouseButtons.back));
+      if ((released & 16) != 0) unawaited(inputModel.sendMouse('up', MouseButtons.forward));
+    }
+    if (vScroll != 0.0 || hScroll != 0.0) {
+      final sy = vScroll > 0 ? 1 : (vScroll < 0 ? -1 : 0);
+      final sx = hScroll > 0 ? -1 : (hScroll < 0 ? 1 : 0);
+      unawaited(bind.sessionSendMouse(
+          sessionId: sessionId,
+          msg: '{"type": "wheel", "x": "$sx", "y": "$sy"}'));
+    }
+    return null;
+  }
 
   Worker? _waylandKeyboardGateWorker;
   bool _waylandKeyboardGateInitialized = false;
@@ -140,6 +211,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     HardwareKeyboard.instance.addHandler(_handleLocalKeyEvent);
     if (isAndroid) {
       gFFI.invokeMethod("set_hide_android_pointer", true);
+      _pointerCaptureChannel.setMethodCallHandler(_handleCapturedPointerCall);
+      unawaited(_setAndroidPointerCapture(true));
     }
     gFFI.inputModel.listenToMouse(true);
     gFFI.qualityMonitorModel.checkShowQualityMonitor(sessionId);
@@ -158,6 +231,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           isKeyboardVisible: keyboardVisibilityController.isVisible);
       if (isAndroid) {
         gFFI.invokeMethod("set_hide_android_pointer", true);
+        unawaited(_setAndroidPointerCapture(true));
       }
       // Seed shortcut action callbacks once the session is ready, so that
       // global keyboard shortcuts work even if the user never opens the
@@ -209,6 +283,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     gFFI.imageModel.disposeImage();
     gFFI.cursorModel.disposeImages();
     if (isAndroid) {
+      _pointerCaptureChannel.setMethodCallHandler(null);
+      await _setAndroidPointerCapture(false);
       await gFFI.invokeMethod("set_hide_android_pointer", false);
     }
     await gFFI.invokeMethod("enable_soft_keyboard", true);
@@ -299,6 +375,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       if (gFFI.chatModel.chatWindowOverlayEntry == null &&
           gFFI.ffiModel.pi.version.isNotEmpty) {
         gFFI.invokeMethod("enable_soft_keyboard", false);
+        unawaited(_setAndroidPointerCapture(true));
       }
 
       // Workaround for iOS: physical keyboard input fails after virtual keyboard is hidden
@@ -471,6 +548,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   void _openKeyboardUnlocked() {
+    unawaited(_setAndroidPointerCapture(false));
     inputModel.keyboardInputAllowed = true;
     gFFI.invokeMethod("enable_soft_keyboard", true);
     // destroy first, so that our _value trick can work
@@ -831,6 +909,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   void showActions(String id) async {
+    unawaited(_setAndroidPointerCapture(false));
     final size = MediaQuery.of(context).size;
     final x = 120.0;
     final y = size.height;
@@ -867,6 +946,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           menus[index - mobileActionMenus.length].onPressed?.call();
         }
       }
+      unawaited(_setAndroidPointerCapture(true));
     }();
   }
 
@@ -1320,12 +1400,12 @@ class _SimulatedCursorPainter extends CustomPainter {
     canvas.translate(x, y);
     final path = Path()
       ..moveTo(0, 0)
-      ..lineTo(0, 20)
-      ..lineTo(5.2, 15.6)
-      ..lineTo(9.0, 23.2)
-      ..lineTo(12.2, 21.6)
-      ..lineTo(8.4, 14.0)
-      ..lineTo(14.5, 14.0)
+      ..lineTo(0, 17.5)
+      ..lineTo(4.4, 13.6)
+      ..lineTo(7.6, 20.0)
+      ..lineTo(10.1, 18.8)
+      ..lineTo(7.0, 12.2)
+      ..lineTo(12.6, 12.2)
       ..close();
 
     final fillPaint = Paint()
@@ -1335,7 +1415,7 @@ class _SimulatedCursorPainter extends CustomPainter {
     final strokePaint = Paint()
       ..color = Colors.black
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.6
+      ..strokeWidth = 1.35
       ..strokeJoin = StrokeJoin.round
       ..isAntiAlias = true;
 
@@ -1352,6 +1432,11 @@ class _SimulatedCursorPainter extends CustomPainter {
 
 void showOptions(
     BuildContext context, String id, OverlayDialogManager dialogManager) async {
+  if (isAndroid) {
+    unawaited(const MethodChannel('custom_pointer_capture')
+        .invokeMethod('set_pointer_capture', false)
+        .catchError((_) => null));
+  }
   var displays = <Widget>[];
   final pi = gFFI.ffiModel.pi;
   final image = gFFI.ffiModel.getConnectionImageText();
@@ -1571,6 +1656,11 @@ void showOptions(
     );
   }, clickMaskDismiss: true, backDismiss: true).then((value) {
     _disableAndroidSoftKeyboard();
+    if (isAndroid) {
+      unawaited(const MethodChannel('custom_pointer_capture')
+          .invokeMethod('set_pointer_capture', true)
+          .catchError((_) => null));
+    }
   });
 }
 

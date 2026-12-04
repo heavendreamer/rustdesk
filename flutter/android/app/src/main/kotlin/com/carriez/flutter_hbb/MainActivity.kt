@@ -18,7 +18,9 @@ import android.content.ClipboardManager
 import android.graphics.Bitmap
 import android.os.Bundle
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -82,7 +84,12 @@ class MainActivity : FlutterActivity() {
 
     private var isAudioStart = false
     private val audioRecordHandle = AudioRecordHandle(this, { false }, { isAudioStart })
+    private var pointerCaptureChannel: MethodChannel? = null
     private var hideAndroidPointer = false
+    private var wantPointerCapture = false
+    private var capturedListenerAttached = false
+    private var lastCapturedButtons = 0
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val invisiblePointerIcon: PointerIcon? by lazy {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             val emptyBitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
@@ -107,11 +114,119 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun setupCapturedPointerListener() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val view = findViewById<FlutterView>(FlutterActivity.FLUTTER_VIEW_ID) ?: return
+        if (capturedListenerAttached) return
+        capturedListenerAttached = true
+        view.setOnCapturedPointerListener { _, ev ->
+            handleCapturedPointerEvent(ev)
+        }
+    }
+
+    private fun requestPointerCaptureNow() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val view = findViewById<FlutterView>(FlutterActivity.FLUTTER_VIEW_ID) ?: return
+        setupCapturedPointerListener()
+        view.isFocusable = true
+        view.isFocusableInTouchMode = true
+        if (!view.hasFocus()) {
+            view.requestFocus()
+        }
+        if (hasWindowFocus() && !view.hasPointerCapture()) {
+            view.requestPointerCapture()
+        }
+    }
+
+    private fun releasePointerCaptureNow() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val view = findViewById<FlutterView>(FlutterActivity.FLUTTER_VIEW_ID) ?: return
+        if (view.hasPointerCapture()) {
+            view.releasePointerCapture()
+        }
+        lastCapturedButtons = 0
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    private fun handleCapturedPointerEvent(ev: MotionEvent): Boolean {
+        var dx = 0f
+        var dy = 0f
+        val action = ev.actionMasked
+        if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_HOVER_MOVE) {
+            for (h in 0 until ev.historySize) {
+                dx += ev.getHistoricalX(h)
+                dy += ev.getHistoricalY(h)
+            }
+            dx += ev.x
+            dy += ev.y
+            if (dx == 0f && dy == 0f) {
+                dx = ev.getAxisValue(MotionEvent.AXIS_RELATIVE_X)
+                dy = ev.getAxisValue(MotionEvent.AXIS_RELATIVE_Y)
+            }
+        }
+
+        var currentButtons = ev.buttonState
+        if (action == MotionEvent.ACTION_DOWN && currentButtons == 0) {
+            currentButtons = lastCapturedButtons or MotionEvent.BUTTON_PRIMARY
+        } else if (action == MotionEvent.ACTION_UP && currentButtons == 0) {
+            currentButtons = 0
+        } else if (action == MotionEvent.ACTION_BUTTON_PRESS && ev.actionButton != 0) {
+            currentButtons = currentButtons or ev.actionButton
+        } else if (action == MotionEvent.ACTION_BUTTON_RELEASE && ev.actionButton != 0) {
+            currentButtons = currentButtons and ev.actionButton.inv()
+        }
+
+        val pressed = currentButtons and lastCapturedButtons.inv()
+        val released = lastCapturedButtons and currentButtons.inv()
+        lastCapturedButtons = currentButtons
+
+        val vScroll = if (action == MotionEvent.ACTION_SCROLL) {
+            ev.getAxisValue(MotionEvent.AXIS_VSCROLL)
+        } else {
+            0f
+        }
+        val hScroll = if (action == MotionEvent.ACTION_SCROLL) {
+            ev.getAxisValue(MotionEvent.AXIS_HSCROLL)
+        } else {
+            0f
+        }
+
+        if (dx != 0f || dy != 0f || pressed != 0 || released != 0 || vScroll != 0f || hScroll != 0f) {
+            val payload = hashMapOf<String, Any>(
+                "dx" to dx.toDouble(),
+                "dy" to dy.toDouble(),
+                "pressed" to pressed,
+                "released" to released,
+                "vScroll" to vScroll.toDouble(),
+                "hScroll" to hScroll.toDouble()
+            )
+            pointerCaptureChannel?.invokeMethod("captured_pointer", payload)
+        }
+        return true
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && wantPointerCapture) {
+            requestPointerCaptureNow()
+        }
+    }
+
     override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
-        if (hideAndroidPointer &&
-            (ev.isFromSource(InputDevice.SOURCE_MOUSE) ||
-                ev.isFromSource(InputDevice.SOURCE_TOUCHPAD))) {
-            applyAndroidPointerVisibility()
+        val isMouseLike = ev.isFromSource(InputDevice.SOURCE_MOUSE) ||
+            ev.isFromSource(InputDevice.SOURCE_TOUCHPAD) ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                ev.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE))
+        if (isMouseLike) {
+            if (hideAndroidPointer) {
+                applyAndroidPointerVisibility()
+            }
+            if (wantPointerCapture && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val view = findViewById<FlutterView>(FlutterActivity.FLUTTER_VIEW_ID)
+                if (view != null && !view.hasPointerCapture()) {
+                    requestPointerCaptureNow()
+                }
+            }
         }
         return super.dispatchGenericMotionEvent(ev)
     }
@@ -128,6 +243,33 @@ class MainActivity : FlutterActivity() {
             channelTag
         )
         initFlutterChannel(flutterMethodChannel!!)
+        pointerCaptureChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "custom_pointer_capture"
+        )
+        pointerCaptureChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "set_pointer_capture" -> {
+                    val enable = call.arguments as? Boolean ?: false
+                    wantPointerCapture = enable
+                    lastCapturedButtons = 0
+                    runOnUiThread {
+                        if (enable) {
+                            requestPointerCaptureNow()
+                            mainHandler.postDelayed({
+                                if (wantPointerCapture) {
+                                    requestPointerCaptureNow()
+                                }
+                            }, 250)
+                        } else {
+                            releasePointerCaptureNow()
+                        }
+                    }
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
         thread {
             try {
                 setCodecInfo()

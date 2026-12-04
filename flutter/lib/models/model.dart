@@ -3351,6 +3351,12 @@ class CursorModel with ChangeNotifier {
     notifyListeners();
   }
 
+  void setCapturedPosition(double remoteX, double remoteY) {
+    _x = remoteX;
+    _y = remoteY;
+    notifyListeners();
+  }
+
   reset() {
     _x = _displayOriginX;
     _y = _displayOriginY;
