@@ -5,7 +5,10 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cstdlib>
 #include <iostream>
+#include <iterator>
 
 #include "win32_desktop.h"
 #include "flutter_window.h"
@@ -20,6 +23,70 @@ typedef int (*FUNC_RUSTDESK_IS_DISABLE_INSTALLATION)();
 const std::vector<std::string> parameters_white_list = {"--install", "--cm"};
 
 const wchar_t* getWindowClassName();
+
+namespace {
+
+std::atomic<bool> g_cm_cursor_hidden{false};
+
+void RestoreWindowsSystemCursors() {
+  if (g_cm_cursor_hidden.exchange(false)) {
+    ::SystemParametersInfoW(SPI_SETCURSORS, 0, nullptr, 0);
+  }
+}
+
+void HideWindowsSystemCursors() {
+  if (g_cm_cursor_hidden.exchange(true)) {
+    return;
+  }
+  static constexpr UINT kCursorIds[] = {
+      32512,  // OCR_NORMAL
+      32513,  // OCR_IBEAM
+      32514,  // OCR_WAIT
+      32515,  // OCR_CROSS
+      32516,  // OCR_UP
+      32642,  // OCR_SIZENWSE
+      32643,  // OCR_SIZENESW
+      32644,  // OCR_SIZEWE
+      32645,  // OCR_SIZENS
+      32646,  // OCR_SIZEALL
+      32648,  // OCR_NO
+      32649,  // OCR_HAND
+      32650,  // OCR_APPSTARTING
+      32651,  // OCR_HELP
+  };
+  BYTE and_mask[128];
+  BYTE xor_mask[128];
+  std::fill(std::begin(and_mask), std::end(and_mask), static_cast<BYTE>(0xFF));
+  std::fill(std::begin(xor_mask), std::end(xor_mask), static_cast<BYTE>(0x00));
+  HCURSOR blank = ::CreateCursor(nullptr, 0, 0, 32, 32, and_mask, xor_mask);
+  if (!blank) {
+    g_cm_cursor_hidden.store(false);
+    return;
+  }
+  for (UINT id : kCursorIds) {
+    HCURSOR copy = static_cast<HCURSOR>(::CopyIcon(blank));
+    if (copy) {
+      if (!::SetSystemCursor(copy, id)) {
+        ::DestroyCursor(copy);
+      }
+    }
+  }
+  ::DestroyCursor(blank);
+}
+
+struct CmAutoHideCursorGuard {
+  explicit CmAutoHideCursorGuard(bool enabled) {
+    if (enabled) {
+      std::atexit(RestoreWindowsSystemCursors);
+      HideWindowsSystemCursors();
+    }
+  }
+  ~CmAutoHideCursorGuard() {
+    RestoreWindowsSystemCursors();
+  }
+};
+
+}  // namespace
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command)
@@ -184,9 +251,14 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   }
   window.SetQuitOnClose(true);
 
+  CmAutoHideCursorGuard cm_cursor_guard(is_cm_page);
+
   ::MSG msg;
   while (::GetMessage(&msg, nullptr, 0, 0))
   {
+    if (msg.message == WM_ENDSESSION && msg.wParam != 0) {
+      RestoreWindowsSystemCursors();
+    }
     ::TranslateMessage(&msg);
     ::DispatchMessage(&msg);
   }

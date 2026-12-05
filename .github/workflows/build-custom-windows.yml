@@ -1,0 +1,146 @@
+name: Build Custom Windows Runner (x64)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - custom-xiaomi-pad5
+    paths:
+      - 'flutter/windows/**'
+      - '.github/workflows/build-custom-windows.yml'
+
+env:
+  RUST_VERSION: "1.75"
+  CARGO_EXPAND_VERSION: "1.0.95"
+  FLUTTER_RUST_BRIDGE_VERSION: "1.80.1"
+  BRIDGE_FLUTTER_VERSION: "3.22.3"
+  FLUTTER_VERSION: "3.24.5"
+  UPSTREAM_TAG: "1.5.3"
+
+jobs:
+  generate-bridge:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install prerequisites
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y clang cmake curl git libclang-dev llvm-dev pkg-config
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: "rustfmt"
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: custom-android-bridge
+
+      - name: Install Flutter (bridge)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: "stable"
+          flutter-version: ${{ env.BRIDGE_FLUTTER_VERSION }}
+          cache: true
+
+      - name: Generate flutter_rust_bridge files
+        shell: bash
+        run: |
+          cargo install cargo-expand --version ${{ env.CARGO_EXPAND_VERSION }} --locked
+          cargo install flutter_rust_bridge_codegen --version ${{ env.FLUTTER_RUST_BRIDGE_VERSION }} --features "uuid" --locked
+          cp flutter/pubspec.yaml flutter/pubspec.yaml.orig
+          sed -i -e 's/extended_text: 14.0.0/extended_text: 13.0.0/g' flutter/pubspec.yaml
+          pushd flutter && flutter pub get && popd
+          ~/.cargo/bin/flutter_rust_bridge_codegen \
+            --rust-input ./src/flutter_ffi.rs \
+            --dart-output ./flutter/lib/generated_bridge.dart \
+            --c-output ./flutter/macos/Runner/bridge_generated.h
+          cp ./flutter/macos/Runner/bridge_generated.h ./flutter/ios/Runner/bridge_generated.h
+          mv flutter/pubspec.yaml.orig flutter/pubspec.yaml
+
+      - name: Upload bridge artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: custom-win-bridge
+          path: |
+            ./flutter/lib/generated_bridge.dart
+            ./flutter/lib/generated_bridge.freezed.dart
+
+  build-windows-runner:
+    needs: [generate-bridge]
+    runs-on: windows-2022
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Download bridge artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: custom-win-bridge
+          path: ./
+
+      - name: Install Flutter
+        id: flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: "stable"
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          architecture: x64
+          cache: true
+
+      - name: Replace engine with RustDesk custom Flutter Windows engine
+        shell: pwsh
+        run: |
+          flutter precache --windows
+          $flutterRoot = (Split-Path (Split-Path (Get-Command flutter).Source))
+          $engineDir = Join-Path $flutterRoot "bin\cache\artifacts\engine\windows-x64-release"
+          Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
+          Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release -Force
+          Copy-Item -Force -Recurse windows-x64-release\* $engineDir\
+
+      - name: Patch Flutter 3.24.5
+        shell: bash
+        run: |
+          cd $(dirname $(dirname $(which flutter)))
+          if [ -f "${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff" ]; then
+            git apply "${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff" || true
+          fi
+
+      - name: Build Windows x64 Runner (rustdesk.exe)
+        shell: pwsh
+        run: |
+          # CMake install() only copies target/release/librustdesk.dll; rustdesk.exe loads it dynamically at runtime.
+          New-Item -ItemType Directory -Force -Path "target\release" | Out-Null
+          [System.IO.File]::WriteAllBytes("target\release\librustdesk.dll", [byte[]]@(0))
+          Push-Location flutter
+          flutter pub get
+          flutter build windows --release
+          Pop-Location
+          $exePath = "flutter\build\windows\x64\runner\Release\rustdesk.exe"
+          if (-not (Test-Path $exePath)) {
+            throw "Expected $exePath not found!"
+          }
+          Copy-Item $exePath "rustdesk-${env:UPSTREAM_TAG}-custom-win-x64-runner.exe"
+          Get-Item "rustdesk-${env:UPSTREAM_TAG}-custom-win-x64-runner.exe" | Format-List Name, Length
+
+      - name: Upload Windows Runner Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustdesk-1.5.3-custom-win-x64-runner
+          path: rustdesk-${{ env.UPSTREAM_TAG }}-custom-win-x64-runner.exe
+
+      - name: Publish Windows Runner to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: custom-pad5-latest
+          files: rustdesk-${{ env.UPSTREAM_TAG }}-custom-win-x64-runner.exe

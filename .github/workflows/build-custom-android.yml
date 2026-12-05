@@ -5,6 +5,10 @@ on:
   push:
     branches:
       - custom-xiaomi-pad5
+    paths:
+      - 'flutter/android/**'
+      - 'flutter/lib/**'
+      - '.github/workflows/build-custom-android.yml'
 
 env:
   RUST_VERSION: "1.75"
