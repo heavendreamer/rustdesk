@@ -131,23 +131,28 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     }
 
     if (dx != 0.0 || dy != 0.0) {
-      final rect = gFFI.ffiModel.rect;
-      if (rect != null && rect.width > 0 && rect.height > 0) {
-        final dpr = MediaQuery.of(context).devicePixelRatio;
-        final scale = gFFI.canvasModel.scale > 0 ? gFFI.canvasModel.scale : 1.0;
-        final speedFactor = 1.4 / ((dpr > 0 ? dpr : 1.0) * scale);
-        var cur = gFFI.cursorModel.offset;
-        if (cur.dx < rect.left - 100 || cur.dy < rect.top - 100) {
-          cur = rect.center;
+      if (inputModel.relativeMouseMode.value) {
+        unawaited(inputModel.sendMobileRelativeMouseMove(dx, dy));
+      } else {
+        final rect = gFFI.ffiModel.rect;
+        if (rect != null && rect.width > 0 && rect.height > 0) {
+          final dpr = MediaQuery.of(context).devicePixelRatio;
+          final scale =
+              gFFI.canvasModel.scale > 0 ? gFFI.canvasModel.scale : 1.0;
+          final speedFactor = 1.4 / ((dpr > 0 ? dpr : 1.0) * scale);
+          var cur = gFFI.cursorModel.offset;
+          if (cur.dx < rect.left - 100 || cur.dy < rect.top - 100) {
+            cur = rect.center;
+          }
+          final newX = (cur.dx + dx * speedFactor)
+              .clamp(rect.left, rect.right - 1.0)
+              .toDouble();
+          final newY = (cur.dy + dy * speedFactor)
+              .clamp(rect.top, rect.bottom - 1.0)
+              .toDouble();
+          gFFI.cursorModel.setCapturedPosition(newX, newY);
+          unawaited(inputModel.moveMouse(newX, newY));
         }
-        final newX = (cur.dx + dx * speedFactor)
-            .clamp(rect.left, rect.right - 1.0)
-            .toDouble();
-        final newY = (cur.dy + dy * speedFactor)
-            .clamp(rect.top, rect.bottom - 1.0)
-            .toDouble();
-        gFFI.cursorModel.setCapturedPosition(newX, newY);
-        unawaited(inputModel.moveMouse(newX, newY));
       }
     }
 
@@ -844,7 +849,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             ),
           ];
           if (showCursorPaint) {
-            paints.add(CursorPaint(widget.id));
+            paints.add(Obx(() => gFFI.inputModel.relativeMouseMode.value
+                ? Offstage()
+                : CursorPaint(widget.id)));
           }
           if (gFFI.ffiModel.touchMode) {
             paints.add(FloatingMouse(
@@ -1502,6 +1509,14 @@ void showOptions(
   if (isMobile) {
     displayToggles.insert(
         0,
+        TToggleMenu(
+            child: Text('3D视角模式（相对鼠标）'),
+            value: gFFI.inputModel.relativeMouseMode.value,
+            onChanged: (value) {
+              gFFI.inputModel.setRelativeMouseMode(value == true);
+            }));
+    displayToggles.insert(
+        1,
         TToggleMenu(
             child: Text(translate('Lock canvas')),
             value: gFFI.canvasModel.locked,

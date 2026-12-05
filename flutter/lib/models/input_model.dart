@@ -883,8 +883,27 @@ class InputModel {
     return e;
   }
 
+  bool _androidRelMouseShortcutDown = false;
+
   KeyEventResult handleKeyEvent(KeyEvent e) {
     e = _remapAndroidCustomKeys(e);
+    if (isAndroid && e.physicalKey == PhysicalKeyboardKey.keyM) {
+      if (e is KeyDownEvent && ctrl && alt && !shift && !command) {
+        _androidRelMouseShortcutDown = true;
+        toggleRelativeMouseMode();
+        showToast(relativeMouseMode.value
+            ? '3D视角模式（相对鼠标）'
+            : '办公模式（模拟光标）');
+        return KeyEventResult.handled;
+      }
+      if (_androidRelMouseShortcutDown &&
+          (e is KeyUpEvent || e is KeyRepeatEvent)) {
+        if (e is KeyUpEvent) {
+          _androidRelMouseShortcutDown = false;
+        }
+        return KeyEventResult.handled;
+      }
+    }
     if (_localFlutterShortcuts.tryDispatch(e)) return KeyEventResult.handled;
     if (isViewOnly) {
       if (isWeb && !isInputSourceFlutter) return KeyEventResult.ignored;
