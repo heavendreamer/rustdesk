@@ -848,7 +848,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     ).workaroundFreezeLinuxMint(),
             ),
           ];
-          if (showCursorPaint) {
+          if (!gFFI.ffiModel.isPeerAndroid &&
+              (!gFFI.canvasModel.cursorEmbedded || isAndroid)) {
             paints.add(Obx(() => gFFI.inputModel.relativeMouseMode.value
                 ? Offstage()
                 : CursorPaint(widget.id)));
